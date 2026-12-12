@@ -198,13 +198,58 @@ async def test_subscription_manager_connect_conflict_replace_and_delete():
     assert remote_subs == []
     assert store.removed is True
 
-    # 3. Conflict detection vs replace_existing=True
-    remote_subs.append({"id": 8888, "callback_url": "https://other.example.com/hook"})
+    # 3. Conflict detection vs replace_existing=True (must never leak webhook secret path)
+    secret_path = "super_secret_webhook_id_98765"
+    remote_subs.append(
+        {"id": 8888, "callback_url": f"https://other.example.com/api/webhook/{secret_path}"}
+    )
     manager2 = SubscriptionManager(hass, "12345", "super-secret", _FakeStore())
-    with pytest.raises(SubscriptionConflictError):
+    with pytest.raises(SubscriptionConflictError) as exc_info:
         await manager2.async_connect(555, AsyncMock(), replace_existing=False)
+    assert "8888" in str(exc_info.value)
+    assert "other.example.com" in str(exc_info.value)
+    assert secret_path not in str(exc_info.value)
+    assert "wh_generated_id" not in str(exc_info.value)
 
     info2 = await manager2.async_connect(555, AsyncMock(), replace_existing=True)
     assert info2["subscription_id"] == 7777
     assert len(remote_subs) == 1
     assert remote_subs[0]["id"] == 7777
+
+
+@pytest.mark.asyncio
+async def test_replace_existing_logs_subscription_id_and_host_without_secret_path(caplog):
+    import logging
+
+    from homeassistant.core import HomeAssistant
+
+    hass = HomeAssistant()
+    secret_path = "very_secret_webhook_token_abc"
+    remote_subs = [
+        {"id": 4321, "callback_url": f"https://old.example.org/api/webhook/{secret_path}"}
+    ]
+
+    def _http_handler(method, url, kwargs):
+        if method == "GET":
+            return _FakeApiResponse(200, list(remote_subs))
+        if method == "POST":
+            data = kwargs["data"]
+            created = {"id": 9999, "callback_url": data["callback_url"]}
+            remote_subs.append(created)
+            return _FakeApiResponse(201, {"id": 9999})
+        if method == "DELETE":
+            sub_id = int(url.rsplit("/", 1)[-1])
+            remote_subs[:] = [s for s in remote_subs if s["id"] != sub_id]
+            return _FakeApiResponse(204, None)
+        raise AssertionError(f"Unexpected {method}")
+
+    hass.data["_test_session"] = _FakeHttpSession(_http_handler)
+    manager = SubscriptionManager(hass, "12345", "super-secret", _FakeStore())
+
+    with caplog.at_level(logging.INFO, logger="custom_components.strava_webhook.subscriptions"):
+        info = await manager.async_connect(555, AsyncMock(), replace_existing=True)
+
+    assert info["subscription_id"] == 9999
+    assert "4321" in caplog.text
+    assert "old.example.org" in caplog.text
+    assert secret_path not in caplog.text

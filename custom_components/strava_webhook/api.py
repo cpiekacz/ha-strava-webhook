@@ -7,6 +7,10 @@ from typing import Any
 
 from aiohttp import ClientError
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import (
+    OAuth2TokenRequestError,
+    OAuth2TokenRequestReauthError,
+)
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.config_entry_oauth2_flow import OAuth2Session
 
@@ -112,7 +116,16 @@ class StravaApiClient:
     async def _async_get(
         self, url: str, *, params: dict[str, Any] | None = None
     ) -> Any:
-        await self.session.async_ensure_token_valid()
+        try:
+            await self.session.async_ensure_token_valid()
+        except OAuth2TokenRequestReauthError as err:
+            raise StravaAuthError(
+                "Strava token refresh failed; reauthorization required"
+            ) from err
+        except (OAuth2TokenRequestError, ClientError, TimeoutError) as err:
+            raise StravaApiError(
+                f"Strava token refresh temporarily unavailable: {type(err).__name__}"
+            ) from err
         access_token = self.session.token["access_token"]
         return await _fetch_json_with_token(
             self.hass, url, access_token, params=params

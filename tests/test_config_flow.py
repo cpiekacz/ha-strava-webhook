@@ -242,7 +242,6 @@ async def test_status_sensor_is_push_enum_entity():
         athlete_name="Jane Doe",
         device_id="dev-1",
         subscription_id=123,
-        callback_url="https://ha.example.com/api/webhook/wh",
     )
     sensor = StravaWebhookStatusSensor(runtime)
 
@@ -250,6 +249,10 @@ async def test_status_sensor_is_push_enum_entity():
     assert sensor._attr_device_class == SensorDeviceClass.ENUM
     assert sensor._attr_options == WEBHOOK_STATUS_OPTIONS
     assert sensor.native_value == "connected"
+    attrs = sensor.extra_state_attributes
+    assert "callback_url" not in attrs
+    assert attrs["subscription_id"] == 123
+    assert attrs["athlete_id"] == "35638399"
 
     await sensor.async_added_to_hass()
     assert len(runtime._listeners) == 1

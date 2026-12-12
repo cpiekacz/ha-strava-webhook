@@ -108,3 +108,38 @@ async def test_get_activity_raises_404_after_retries_exhausted():
     client = StravaApiClient(hass, session)
     with pytest.raises(StravaNotFoundError):
         await client.async_get_activity(777, retries=1, retry_delays=(0.0,))
+
+
+@pytest.mark.asyncio
+async def test_get_activity_maps_oauth_reauth_error_to_strava_auth_error():
+    from homeassistant.core import HomeAssistant
+    from homeassistant.exceptions import OAuth2TokenRequestReauthError
+
+    hass = HomeAssistant()
+    session = MagicMock()
+    session.async_ensure_token_valid = AsyncMock(
+        side_effect=OAuth2TokenRequestReauthError(domain="strava_webhook", status=401)
+    )
+
+    client = StravaApiClient(hass, session)
+    with pytest.raises(StravaAuthError):
+        await client.async_get_activity(777, retries=0)
+
+
+@pytest.mark.asyncio
+async def test_get_activity_maps_oauth_connection_error_to_strava_api_error():
+    from homeassistant.core import HomeAssistant
+    from homeassistant.exceptions import OAuth2TokenRequestConnectionError
+
+    from custom_components.strava_webhook.api import StravaApiError
+
+    hass = HomeAssistant()
+    session = MagicMock()
+    session.async_ensure_token_valid = AsyncMock(
+        side_effect=OAuth2TokenRequestConnectionError(domain="strava_webhook")
+    )
+
+    client = StravaApiClient(hass, session)
+    with pytest.raises(StravaApiError) as exc_info:
+        await client.async_get_activity(777, retries=0)
+    assert not isinstance(exc_info.value, StravaAuthError)

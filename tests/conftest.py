@@ -96,19 +96,26 @@ def _install_ha_stubs() -> None:
     class ServiceValidationError(HomeAssistantError):
         pass
 
-    class OAuth2TokenRequestConnectionError(HomeAssistantError):
-        def __init__(self, domain=None):
-            super().__init__(domain)
+    from aiohttp import ClientError, ClientResponseError
 
-    class OAuth2TokenRequestReauthError(HomeAssistantError):
+    class OAuth2TokenRequestError(HomeAssistantError, ClientError):
         def __init__(self, domain=None, request_info=None, status=None):
-            super().__init__(domain)
+            HomeAssistantError.__init__(self, domain)
+            self.domain = domain
+            self.request_info = request_info
             self.status = status
+
+    class OAuth2TokenRequestConnectionError(OAuth2TokenRequestError):
+        pass
+
+    class OAuth2TokenRequestReauthError(OAuth2TokenRequestError, ClientResponseError):
+        pass
 
     exc.HomeAssistantError = HomeAssistantError
     exc.ConfigEntryNotReady = ConfigEntryNotReady
     exc.ConfigEntryAuthFailed = ConfigEntryAuthFailed
     exc.ServiceValidationError = ServiceValidationError
+    exc.OAuth2TokenRequestError = OAuth2TokenRequestError
     exc.OAuth2TokenRequestConnectionError = OAuth2TokenRequestConnectionError
     exc.OAuth2TokenRequestReauthError = OAuth2TokenRequestReauthError
     sys.modules["homeassistant.exceptions"] = exc

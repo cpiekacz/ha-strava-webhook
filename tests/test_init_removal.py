@@ -246,3 +246,156 @@ async def test_token_refresh_during_webhook_does_not_reload_or_cancel_event():
     assert payload["sport_type"] == "WeightTraining"
     assert payload["enriched"] is True
     assert payload["object_id"] == 21122984921
+
+
+@pytest.mark.asyncio
+async def test_setup_entry_oauth_reauth_error_raises_config_entry_auth_failed():
+    from aiohttp import ClientResponseError
+    from homeassistant.core import HomeAssistant
+    from homeassistant.exceptions import (
+        ConfigEntryAuthFailed,
+        OAuth2TokenRequestReauthError,
+    )
+
+    reauth_err = OAuth2TokenRequestReauthError(domain=DOMAIN, status=401)
+    assert isinstance(reauth_err, ClientResponseError)
+
+    hass = HomeAssistant()
+    entry = SimpleNamespace(entry_id="e1", unique_id="1", data={}, options={})
+    impl = SimpleNamespace(client_id="cid", client_secret="csec")
+
+    class _FailingSession:
+        def __init__(self, _hass, _entry, _impl):
+            pass
+
+        async def async_ensure_token_valid(self):
+            raise reauth_err
+
+    with (
+        patch(
+            "custom_components.strava_webhook.async_get_config_entry_implementation",
+            AsyncMock(return_value=impl),
+        ),
+        patch("custom_components.strava_webhook.OAuth2Session", _FailingSession),
+    ):
+        with pytest.raises(ConfigEntryAuthFailed):
+            await async_setup_entry(hass, entry)
+
+
+@pytest.mark.asyncio
+async def test_setup_entry_oauth_transient_errors_raise_config_entry_not_ready():
+    from aiohttp import ClientError
+    from homeassistant.core import HomeAssistant
+    from homeassistant.exceptions import (
+        ConfigEntryNotReady,
+        OAuth2TokenRequestConnectionError,
+    )
+
+    hass = HomeAssistant()
+    entry = SimpleNamespace(entry_id="e1", unique_id="1", data={}, options={})
+    impl = SimpleNamespace(client_id="cid", client_secret="csec")
+
+    for err in (
+        OAuth2TokenRequestConnectionError(domain=DOMAIN),
+        ClientError("network down"),
+        TimeoutError("timed out"),
+    ):
+        class _FailingSession:
+            def __init__(self, _hass, _entry, _impl, _err=err):
+                self._err = _err
+
+            async def async_ensure_token_valid(self):
+                raise self._err
+
+        with (
+            patch(
+                "custom_components.strava_webhook.async_get_config_entry_implementation",
+                AsyncMock(return_value=impl),
+            ),
+            patch("custom_components.strava_webhook.OAuth2Session", _FailingSession),
+        ):
+            with pytest.raises(ConfigEntryNotReady):
+                await async_setup_entry(hass, entry)
+
+
+@pytest.mark.asyncio
+async def test_setup_entry_unexpected_error_propagates_without_triggering_reauth():
+    from homeassistant.core import HomeAssistant
+
+    hass = HomeAssistant()
+    entry = SimpleNamespace(entry_id="e1", unique_id="1", data={}, options={})
+    impl = SimpleNamespace(client_id="cid", client_secret="csec")
+
+    class _BuggySession:
+        def __init__(self, _hass, _entry, _impl):
+            pass
+
+        async def async_ensure_token_valid(self):
+            raise RuntimeError("unexpected programming bug")
+
+    with (
+        patch(
+            "custom_components.strava_webhook.async_get_config_entry_implementation",
+            AsyncMock(return_value=impl),
+        ),
+        patch("custom_components.strava_webhook.OAuth2Session", _BuggySession),
+    ):
+        with pytest.raises(RuntimeError, match="unexpected programming bug"):
+            await async_setup_entry(hass, entry)
+
+
+@pytest.mark.asyncio
+async def test_setup_entry_conflict_error_does_not_leak_webhook_secret():
+    from homeassistant.core import HomeAssistant
+    from homeassistant.exceptions import ConfigEntryNotReady
+    from homeassistant.helpers import device_registry as dr
+
+    from custom_components.strava_webhook.subscriptions import SubscriptionConflictError
+
+    hass = HomeAssistant()
+    fake_device_registry = MagicMock()
+    fake_device_registry.async_get_or_create.return_value = SimpleNamespace(id="dev-1")
+    dr.async_get.return_value = fake_device_registry
+
+    entry = SimpleNamespace(
+        entry_id="entry-1",
+        unique_id="35638399",
+        data={CONF_ATHLETE_ID: "35638399", CONF_ATHLETE_NAME: "Test", CONF_CLIENT_ID: "123"},
+        options={},
+    )
+    impl = SimpleNamespace(client_id="123", client_secret="secret")
+
+    class _OkSession:
+        def __init__(self, _hass, _entry, _impl):
+            self.token = {"access_token": "tok"}
+
+        async def async_ensure_token_valid(self):
+            return None
+
+    class _ConflictManager:
+        async def async_connect(self, *_args, **_kwargs):
+            raise SubscriptionConflictError(
+                "https://other.example.com/api/webhook/secret_existing_id",
+                "https://ha.example.com/api/webhook/secret_expected_id",
+                existing_id=8888,
+            )
+
+    with (
+        patch(
+            "custom_components.strava_webhook.async_get_config_entry_implementation",
+            AsyncMock(return_value=impl),
+        ),
+        patch("custom_components.strava_webhook.OAuth2Session", _OkSession),
+        patch(
+            "custom_components.strava_webhook.async_get_subscription_manager",
+            AsyncMock(return_value=_ConflictManager()),
+        ),
+    ):
+        with pytest.raises(ConfigEntryNotReady) as exc_info:
+            await async_setup_entry(hass, entry)
+
+    msg = str(exc_info.value)
+    assert "8888" in msg
+    assert "other.example.com" in msg
+    assert "secret_existing_id" not in msg
+    assert "secret_expected_id" not in msg

@@ -91,7 +91,6 @@ def async_setup_services(hass: HomeAssistant) -> None:
                 ),
             )
             runtime.subscription_id = result["subscription_id"]
-            runtime.callback_url = result["callback_url"]
             runtime.status = "connected"
             runtime.notify_listeners(runtime.last_payload or {})
 

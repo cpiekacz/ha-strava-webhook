@@ -55,7 +55,6 @@ class StravaWebhookStatusSensor(SensorEntity):
         last_payload = self._runtime.last_payload or {}
         return {
             "subscription_id": self._runtime.subscription_id,
-            "callback_url": self._runtime.callback_url,
             "athlete_id": str(self._runtime.athlete_id),
             "events_received": self._runtime.events_received,
             "last_event_time": self._runtime.last_event_time,

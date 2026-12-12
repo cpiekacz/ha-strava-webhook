@@ -33,7 +33,6 @@ class StravaWebhookRuntime:
     athlete_name: str
     device_id: str
     subscription_id: int | None = None
-    callback_url: str | None = None
     status: str = "connected"
     events_received: int = 0
     last_event_time: str | None = None

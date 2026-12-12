@@ -11,6 +11,8 @@ from homeassistant.exceptions import (
     ConfigEntryAuthFailed,
     ConfigEntryNotReady,
     HomeAssistantError,
+    OAuth2TokenRequestError,
+    OAuth2TokenRequestReauthError,
 )
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
@@ -86,11 +88,13 @@ async def async_setup_entry(
     session = OAuth2Session(hass, entry, implementation)
     try:
         await session.async_ensure_token_valid()
-    except (ClientError, TimeoutError) as err:
-        raise ConfigEntryNotReady("Strava token refresh temporarily unavailable") from err
-    except Exception as err:
+    except OAuth2TokenRequestReauthError as err:
         raise ConfigEntryAuthFailed(
             "Strava authentication failed; reauthorization required"
+        ) from err
+    except (OAuth2TokenRequestError, ClientError, TimeoutError) as err:
+        raise ConfigEntryNotReady(
+            "Strava token refresh temporarily unavailable"
         ) from err
 
     athlete_id = parse_strava_id(entry.data.get(CONF_ATHLETE_ID) or entry.unique_id)
@@ -220,8 +224,10 @@ async def async_setup_entry(
             "Configure a public HTTPS External URL or custom callback URL for Strava webhooks"
         ) from err
     except SubscriptionConflictError as err:
+        id_part = f" id={err.existing_id}" if err.existing_id is not None else ""
         raise ConfigEntryNotReady(
-            f"Strava webhook conflict: {err.existing_url} already subscribed. "
+            f"Strava webhook conflict: subscription{id_part} for host {err.existing_host} "
+            "is already active. "
             "Enable 'Replace existing subscription' in integration options if you want to take it over."
         ) from err
     except SubscriptionError as err:
@@ -230,7 +236,6 @@ async def async_setup_entry(
         ) from err
 
     runtime.subscription_id = sub_info["subscription_id"]
-    runtime.callback_url = sub_info["callback_url"]
     runtime.status = "connected"
 
     entry.runtime_data = runtime

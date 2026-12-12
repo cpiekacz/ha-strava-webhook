@@ -33,13 +33,21 @@ class SubscriptionError(Exception):
 class SubscriptionConflictError(SubscriptionError):
     """Raised when the Strava API app already has a subscription for another URL."""
 
-    def __init__(self, existing_url: str, expected_url: str) -> None:
+    def __init__(
+        self,
+        existing_url: str,
+        expected_url: str,
+        *,
+        existing_id: int | None = None,
+    ) -> None:
+        self.existing_id = existing_id
+        self.existing_host = _extract_url_host(existing_url)
+        self.expected_host = _extract_url_host(expected_url)
+        id_part = f" id={existing_id}" if existing_id is not None else ""
         super().__init__(
-            f"Strava app already has a webhook subscription for {existing_url} "
-            f"(expected {expected_url})"
+            f"Strava app already has a webhook subscription{id_part} for host "
+            f"{self.existing_host} (expected host {self.expected_host})"
         )
-        self.existing_url = existing_url
-        self.expected_url = expected_url
 
 
 def parse_strava_id(value: Any) -> int | None:
@@ -79,6 +87,20 @@ def _normalize_url(url: str | None) -> str:
     path = (parsed.path or "/").rstrip("/") or "/"
     port_part = f":{parsed.port}" if parsed.explicit_port else ""
     return f"{parsed.scheme.lower()}://{(parsed.host or '').lower()}{port_part}{path}"
+
+
+def _extract_url_host(url: str | None) -> str:
+    """Return only the host (and explicit port if any) of a URL for safe logging."""
+    if not url or not isinstance(url, str):
+        return "<unknown>"
+    try:
+        parsed = URL(url.strip())
+    except ValueError:
+        return "<invalid>"
+    if not parsed.host:
+        return "<unknown>"
+    port_part = f":{parsed.port}" if parsed.explicit_port else ""
+    return f"{parsed.host.lower()}{port_part}"
 
 
 class WebhookReceiver:
@@ -341,13 +363,15 @@ class SubscriptionManager:
                 break
             if replace_existing:
                 _LOGGER.info(
-                    "Deleting conflicting Strava webhook subscription id=%s for URL %s",
+                    "Deleting conflicting Strava webhook subscription id=%s for host %s",
                     item_id,
-                    item_url,
+                    _extract_url_host(item_url),
                 )
                 await self._api_request("DELETE", subscription_id=item_id)
             else:
-                raise SubscriptionConflictError(item_url, callback_url)
+                raise SubscriptionConflictError(
+                    item_url, callback_url, existing_id=item_id
+                )
 
         if matched_id is None:
             # Allow incoming GET challenge before subscription_id is assigned.
